@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.spec
+*.vafit
+*.mp4
+*.mp3
+.pytest_cache/
+.idea/
+.vscode/
