@@ -6,11 +6,10 @@ import copy
 import os
 import random
 import re
-import threading
 
 import numpy as np
-from PySide6.QtCore import QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPixmap
+from PySide6.QtCore import QSize, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
     QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QPushButton, QSlider,
@@ -19,8 +18,10 @@ from PySide6.QtWidgets import (
 
 from . import audio, media
 from .dialogs import AutoCutDialog, ExportDialog, ProgressDialog, RenderThread
+from .filmstrip import FilmStrip
 from .media import format_time
 from .project import EPS, FILL_FREEZE, FILL_LABELS, FILL_SLOW, Project
+from .thumbnails import ThumbnailCache
 from .waveform import WaveformView
 
 try:
@@ -60,46 +61,6 @@ class AnalysisThread(QThread):
             self.done.emit(audio.analyse(self.path, self.duration))
         except Exception as error:
             self.failed.emit(str(error))
-
-
-class ThumbnailThread(QThread):
-    """Henter enkeltbilleder fra videoerne, så man kan se hvor klippet starter."""
-
-    ready = Signal(str, float, bytes)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._pending = None
-        self._event = threading.Event()
-        self._stop = False
-
-    def request(self, path: str, seconds: float):
-        self._pending = (path, seconds)
-        self._event.set()
-
-    def stop(self):
-        self._stop = True
-        self._event.set()
-
-    def run(self):
-        while not self._stop:
-            self._event.wait()
-            self._event.clear()
-            job = self._pending
-            self._pending = None
-            if self._stop or job is None:
-                continue
-            path, seconds = job
-            try:
-                proc = media.run([
-                    media.ffmpeg_path(), "-v", "error", "-ss", f"{max(0.0, seconds):.3f}",
-                    "-i", path, "-frames:v", "1", "-vf", "scale=640:-2",
-                    "-f", "image2", "-vcodec", "mjpeg", "-",
-                ])
-                if proc.stdout:
-                    self.ready.emit(path, seconds, proc.stdout)
-            except Exception:
-                pass
 
 
 class PreviewImage(QLabel):
@@ -149,9 +110,11 @@ class MainWindow(QMainWindow):
         self._dirty = False
         self._analysis_thread = None
         self._render_thread = None
-        self._preview_source = ""
         self._pending_seek = None
 
+        self._icons_set: set[int] = set()
+        self.thumbs = ThumbnailCache(self)
+        self.thumbs.updated.connect(self._thumbnails_arrived)
         self._build_players()
         self._build_ui()
         self._build_menu()
@@ -186,6 +149,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         self.waveform = WaveformView()
         self.waveform.project = self.project
+        self.waveform.cache = self.thumbs
         self.waveform.seekRequested.connect(self.seek)
         self.waveform.cutAdded.connect(self.add_cut_at)
         self.waveform.cutMoved.connect(self._cut_dragged)
@@ -207,7 +171,8 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setWordWrap(False)
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setIconSize(QSize(62, self.ICON_H))
+        self.table.verticalHeader().setDefaultSectionSize(self.ICON_H + 10)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(3, QHeaderView.Stretch)
         header.setSectionResizeMode(5, QHeaderView.Stretch)
@@ -267,6 +232,12 @@ class MainWindow(QMainWindow):
         self.snap.setChecked(True)
         self.snap.setFocusPolicy(Qt.NoFocus)
 
+        self.show_frames = QCheckBox("Vis videobilleder")
+        self.show_frames.setChecked(True)
+        self.show_frames.setFocusPolicy(Qt.NoFocus)
+        self.show_frames.setToolTip("Vis billeder fra videoerne hen over musikken")
+        self.show_frames.toggled.connect(self._toggle_strip)
+
         self.follow = QCheckBox("Følg afspilning")
         self.follow.setChecked(True)
         self.follow.setFocusPolicy(Qt.NoFocus)
@@ -282,6 +253,7 @@ class MainWindow(QMainWindow):
                        auto_button, self.snap):
             row.addWidget(widget)
         row.addStretch(1)
+        row.addWidget(self.show_frames)
         row.addWidget(self.follow)
         row.addWidget(QLabel("Zoom"))
         row.addWidget(self.zoom)
@@ -337,6 +309,10 @@ class MainWindow(QMainWindow):
         centre.setFocusPolicy(Qt.NoFocus)
         centre.clicked.connect(self.centre_in_point)
 
+        self.strip = FilmStrip(self.thumbs)
+        self.strip.inPointChanged.connect(self._strip_moved)
+        self.strip.editFinished.connect(self._update_preview)
+
         slider_row = QHBoxLayout()
         slider_row.addWidget(QLabel("Start i videoen:"))
         slider_row.addWidget(self.in_slider, 1)
@@ -370,18 +346,12 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(self.preview_stack, 1)
         layout.addWidget(self.clip_label)
+        layout.addWidget(QLabel("Hele videoen — det lyse felt er det du bruger:"))
+        layout.addWidget(self.strip)
         layout.addLayout(slider_row)
         layout.addLayout(fill_row)
         layout.addWidget(preview_button)
         layout.addLayout(button_row)
-
-        self.thumbs = ThumbnailThread(self)
-        self.thumbs.ready.connect(self._thumb_ready)
-        self.thumbs.start()
-        self._thumb_timer = QTimer(self)
-        self._thumb_timer.setSingleShot(True)
-        self._thumb_timer.setInterval(120)
-        self._thumb_timer.timeout.connect(self._request_thumb)
         return panel
 
     def _build_menu(self):
@@ -715,6 +685,12 @@ class MainWindow(QMainWindow):
         if segment >= 0:
             self._set_in_point(segment, value)
 
+    def _strip_moved(self, seconds: float):
+        """Brugeren trak i filmstrimlen for at vælge et andet sted i videoen."""
+        segment = self.current_segment()
+        if segment >= 0 and not self._updating:
+            self._set_in_point(segment, seconds)
+
     def _set_in_point(self, segment: int, seconds: float):
         assignment = self.project.assignments[segment]
         assignment.in_point = max(0.0, seconds)
@@ -726,7 +702,9 @@ class MainWindow(QMainWindow):
         self.in_slider.setValue(int(assignment.in_point / limit * 1000) if limit > 0 else 0)
         self._updating = False
         self._refresh_table_values()
-        self._thumb_timer.start()
+        self.strip.in_point = assignment.in_point
+        self.strip.update()
+        self._request_thumb()
 
     def centre_in_point(self):
         segment = self.current_segment()
@@ -746,7 +724,10 @@ class MainWindow(QMainWindow):
             self._dirty = True
             self._refresh_table_values()
 
+    PREVIEW_H = 320  # højden på det store billede vi henter fra videoen
+
     def _request_thumb(self):
+        """Hent billedet der hvor klippet starter, til det store felt."""
         segment = self.current_segment()
         if segment < 0:
             return
@@ -754,14 +735,51 @@ class MainWindow(QMainWindow):
         if assignment.source is None:
             return
         source = self.project.sources[assignment.source]
-        self.thumbs.request(source.path, assignment.in_point)
+        image = self.thumbs.get(source.path, assignment.in_point, self.PREVIEW_H)
+        if image is None:
+            image = self.thumbs.nearest(source.path, assignment.in_point, self.PREVIEW_H)
+        if image is not None and not image.isNull():
+            self.thumb_label.set_image(image)
 
-    def _thumb_ready(self, path: str, seconds: float, data: bytes):
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(data, "JPG"):
+    def _thumbnails_arrived(self):
+        """Nye billeder er hentet - vis dem alle de steder de bruges."""
+        self.waveform.update()
+        self.strip.update()
+        self._request_thumb()
+        self._refresh_table_icons()
+
+    ICON_H = 34  # højden på de små billeder i kliplisten
+
+    def _source_icon(self, index: int) -> QIcon:
+        """Et billede der viser hvad videoen indeholder - taget lidt inde i den."""
+        source = self.project.sources[index]
+        image = self.thumbs.get(source.path, min(source.duration * 0.15, 5.0), self.ICON_H)
+        return QIcon(image) if image is not None and not image.isNull() else QIcon()
+
+    def _refresh_table_icons(self):
+        """Sætter billederne i listen efterhånden som de bliver hentet."""
+        if self._updating:
             return
-        self._preview_source = path
-        self.thumb_label.set_image(pixmap)
+        missing = [i for i in range(len(self.project.sources)) if i not in self._icons_set]
+        if not missing:
+            return
+        found = []
+        for index in missing:
+            icon = self._source_icon(index)
+            if not icon.isNull():
+                found.append((index, icon))
+        if not found:
+            return
+        self._updating = True
+        count = len(self.project.sources) + 1
+        for row in range(self.table.rowCount()):
+            combo = self.table.cellWidget(row, 3)
+            if combo is None or combo.count() != count:
+                continue
+            for index, icon in found:
+                combo.setItemIcon(index + 1, icon)
+        self._icons_set.update(index for index, _ in found)
+        self._updating = False
 
     # ------------------------------------------------------------ afspilning
 
@@ -884,6 +902,10 @@ class MainWindow(QMainWindow):
             f"{format_time(self.position(), False)} / "
             f"{format_time(self.project.audio_duration, False)}")
 
+    def _toggle_strip(self, shown: bool):
+        self.waveform.show_strip = shown
+        self.waveform.update()
+
     def _zoom_changed(self, value: int):
         if self.project.audio_duration <= 0:
             return
@@ -923,7 +945,10 @@ class MainWindow(QMainWindow):
             combo.blockSignals(True)
             if [combo.itemText(i) for i in range(combo.count())] != names:
                 combo.clear()
-                combo.addItems(names)
+                combo.addItem(names[0])
+                self._icons_set.clear()
+                for i, name in enumerate(names[1:]):
+                    combo.addItem(self._source_icon(i), name)
             combo.setCurrentIndex(0 if assignment.source is None else assignment.source + 1)
             combo.blockSignals(False)
 
@@ -982,6 +1007,7 @@ class MainWindow(QMainWindow):
             self.in_slider.setEnabled(False)
             self.in_spin.setEnabled(False)
             self.thumb_label.show_text("Vælg et klip i listen")
+            self.strip.clear()
             self._updating = False
             return
 
@@ -994,6 +1020,7 @@ class MainWindow(QMainWindow):
             self.in_slider.setEnabled(False)
             self.in_spin.setEnabled(False)
             self.thumb_label.show_text("Ingen video valgt")
+            self.strip.clear()
         else:
             source = self.project.sources[assignment.source]
             limit = self.project.in_point_limit(segment_index)
@@ -1010,7 +1037,9 @@ class MainWindow(QMainWindow):
             index = self.fill_combo.findData(assignment.fill)
             self.fill_combo.setCurrentIndex(max(0, index))
             self.fill_combo.setEnabled(state == "short")
-            self._thumb_timer.start()
+            self.strip.set_clip(source.path, source.duration,
+                                assignment.in_point, segment.duration)
+            self._request_thumb()
         self._updating = False
 
     def _update_status(self):
@@ -1193,7 +1222,6 @@ class MainWindow(QMainWindow):
         if self.music:
             self.music.stop()
         self.thumbs.stop()
-        self.thumbs.wait(1500)
         event.accept()
 
 
@@ -1208,12 +1236,15 @@ HELP_TEXT = """\
    • Klippunkter kan trækkes med musen. Højreklik fjerner et.
 
 3. Tilføj dine videoer (Ctrl+I) eller træk dem ind i vinduet.
-   De bliver lagt ud på klippene i rækkefølge. Brug ▲ ▼ og "Bland" til at
-   flytte rundt, eller vælg en anden video i listen.
+   De bliver lagt ud på klippene i rækkefølge, og du kan med det samme se dem
+   som billeder hen over musikken - så er det nemt at se om rækkefølgen
+   passer. Brug ▲ ▼ og "Bland" til at flytte rundt, eller vælg en anden video
+   i listen (også der vises et lille billede af hver video).
 
-4. Er videoen længere end klippet, trækker du bare i "Start i videoen", indtil
-   det rigtige stykke passer. Klik "Afspil dette klip med musikken" for at høre
-   og se om det sidder.
+4. Er videoen længere end klippet, trækker du bare det lyse felt i
+   filmstrimlen "Hele videoen" hen hvor klippet skal starte - eller bruger
+   skyderen "Start i videoen". Klik "Afspil dette klip med musikken" for at
+   høre og se om det sidder.
 
 5. Eksportér (Ctrl+E). Programmet klipper det hele sammen og lægger musikken på.
 

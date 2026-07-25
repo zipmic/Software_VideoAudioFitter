@@ -22,9 +22,11 @@ BEAT = QColor("#3f4a5a")
 TEXT = QColor("#c9d3e0")
 TEXT_DIM = QColor("#7a879a")
 
-BAND_H = 24
+BAND_H = 22
+STRIP_H = 66  # filmstrimlen med billeder fra videoerne
 AXIS_H = 18
 GRAB_PX = 7
+CELL_PX = 104  # så bredt vil vi helst have hvert billede i strimlen
 
 
 class WaveformView(QWidget):
@@ -37,12 +39,14 @@ class WaveformView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(170)
+        self.setMinimumHeight(215)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
 
         self.project = None
+        self.cache = None  # sættes af hovedvinduet (ThumbnailCache)
+        self.show_strip = True
         self._levels: list[np.ndarray] = []
         self._level_res: list[float] = []
         self.duration = 0.0
@@ -135,12 +139,15 @@ class WaveformView(QWidget):
             painter.end()
             return
 
-        wave_top = BAND_H
+        strip_h = STRIP_H if self.show_strip else 0
+        wave_top = BAND_H + strip_h
         wave_bottom = height - AXIS_H
         wave_mid = (wave_top + wave_bottom) / 2
         wave_half = (wave_bottom - wave_top) / 2 - 2
 
         self._draw_segments(painter, width, wave_top, wave_bottom)
+        if strip_h:
+            self._draw_storyboard(painter, width, BAND_H, strip_h)
         if self.show_beats and len(self.beats):
             self._draw_beats(painter, width, wave_bottom)
         self._draw_wave(painter, width, wave_mid, wave_half)
@@ -182,6 +189,58 @@ class WaveformView(QWidget):
             painter.setPen(TEXT if assignment.source is not None else QColor("#e08aa0"))
             painter.drawText(QRectF(x0 + 4, 2, max(0.0, x1 - x0 - 8), BAND_H - 4),
                              Qt.AlignVCenter | Qt.AlignLeft, label)
+
+    def _draw_storyboard(self, painter, width, top, height):
+        """Tegner billeder fra videoerne hen over musikken, som et storyboard."""
+        if self.project is None:
+            return
+        painter.fillRect(QRectF(0, top, width, height), QColor("#101319"))
+        for segment in self.project.segments():
+            x0, x1 = self.time_to_x(segment.start), self.time_to_x(segment.end)
+            if x1 < 0 or x0 > width or x1 - x0 < 1:
+                continue
+            cell = QRectF(x0, top, x1 - x0, height)
+            painter.save()
+            painter.setClipRect(cell)
+            self._draw_segment_frames(painter, segment, cell, height)
+            painter.restore()
+
+            painter.setPen(QPen(QColor("#0d1016"), 1))
+            painter.drawLine(int(x0), top, int(x0), top + height)
+
+    def _draw_segment_frames(self, painter, segment, cell, height):
+        assignment = self.project.assignments[segment.index]
+        if assignment.source is None or self.cache is None:
+            painter.fillRect(cell, BAND_EMPTY)
+            if cell.width() > 60:
+                painter.setPen(QColor("#c98ba0"))
+                painter.drawText(cell, Qt.AlignCenter, "ingen video")
+            return
+
+        source = self.project.sources[assignment.source]
+        count = int(max(1, min(round(cell.width() / CELL_PX), 10)))
+        shown = min(segment.duration, max(0.1, source.duration - assignment.in_point))
+        frame_width = cell.width() / count
+
+        for i in range(count):
+            spot = assignment.in_point + shown * (i + 0.5) / count
+            spot = min(spot, max(0.0, source.duration - 0.05))
+            box = QRectF(cell.left() + i * frame_width, cell.top(), frame_width, height)
+            image = self.cache.get(source.path, spot, int(height))
+            if image is None:
+                image = self.cache.nearest(source.path, spot, int(height))
+            if image is None or image.isNull():
+                painter.fillRect(box, QColor("#1a1f28"))
+                continue
+            # Fyld cellen ud: er billedet bredere, tages midten af det
+            keep = min(image.width(), box.width())
+            source_rect = QRectF((image.width() - keep) / 2, 0, keep, image.height())
+            target = box
+            if keep < box.width():  # stående video - centrér med sort omkring
+                painter.fillRect(box, QColor("#101319"))
+                target = QRectF(box.left() + (box.width() - keep) / 2, box.top(),
+                                keep, height)
+            painter.drawPixmap(target, image, source_rect)
 
     def _draw_beats(self, painter, width, bottom):
         painter.setPen(QPen(BEAT, 1))

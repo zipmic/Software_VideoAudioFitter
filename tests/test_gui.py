@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -56,6 +57,34 @@ def run() -> int:
         check(abs(window.project.assignments[0].in_point - 2.0) < 0.01,
               "start i videoen blev ikke gemt")
         check(window.in_slider.value() > 0, "skyderen fulgte ikke med")
+
+        # Miniaturebillederne hentes i baggrunden og skal dukke op af sig selv
+        deadline = time.time() + 30
+        image = None
+        while time.time() < deadline:
+            image = window.thumbs.get(files["long"], 1.0, 54)
+            if image is not None:
+                break
+            app.processEvents()
+            time.sleep(0.05)
+        check(image is not None and not image.isNull(),
+              "der kom aldrig et miniaturebillede fra videoen")
+        if image is not None and not image.isNull():
+            check(image.height() == 54, f"forkert højde på billedet: {image.height()}")
+
+        # Filmstrimlen viser den video der ligger i det valgte klip
+        assignment = window.project.assignments[0]
+        source = window.project.sources[assignment.source]
+        check(window.strip.path == source.path, "filmstrimlen viser den forkerte video")
+        check(abs(window.strip.source_duration - source.duration) < 0.1,
+              "filmstrimlen kender ikke videoens længde")
+
+        # Trækkes udsnittet i strimlen, flytter klippets startpunkt sig med
+        window.strip._emit(1.5)
+        app.processEvents()
+        check(abs(window.project.assignments[0].in_point - 1.5) < 0.05,
+              "træk i filmstrimlen flyttede ikke starten")
+        window._set_in_point(0, 2.0)
 
         before = [a.source for a in window.project.assignments]
         window.move_assignment(1)

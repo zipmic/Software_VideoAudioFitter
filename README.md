@@ -16,11 +16,15 @@ samme i Premiere Pro.
    Har du travlt, kan du bruge **Automatisk…** og få klip på hvert 4., 8. eller
    16. slag på én gang.
 3. **Tilføj dine videoer** (Ctrl+I), eller træk dem ind i vinduet. De bliver
-   fordelt ud på klippene i den rækkefølge de hedder noget.
+   fordelt ud på klippene i den rækkefølge de hedder noget — og vist som
+   billeder hen over musikken, så du kan se hele filmen som et storyboard og
+   vurdere om rækkefølgen passer til nummeret. Også i kliplisten står der et
+   lille billede ved hver video.
 4. **Få videoen til at passe.** Er videoen 10 sekunder og er der kun plads til
-   5, trækker du bare i **Start i videoen**, indtil det rigtige stykke er valgt.
-   Billedet opdaterer sig, mens du trækker, og **▶ Afspil dette klip med
-   musikken** viser om det sidder som det skal.
+   5, trækker du det lyse felt i filmstrimlen **Hele videoen** hen hvor klippet
+   skal starte — så ser du præcis hvilket stykke du vælger. Skyderen **Start i
+   videoen** gør det samme, hvis du hellere vil ramme et bestemt sekundtal.
+   **▶ Afspil dette klip med musikken** viser om det sidder som det skal.
 5. **Eksportér** (Ctrl+E). Programmet klipper det hele sammen, lægger musikken
    på og gemmer en færdig MP4-fil.
 
@@ -75,7 +79,9 @@ python3 -m venv .venv
 | Ctrl+[ og Ctrl+] | Brug kun musikken fra / til her |
 
 I lydkurven kan klippunkter **trækkes** med musen, **højreklik** fjerner et, og
-**dobbeltklik** sætter et nyt. Ctrl+rullehjul zoomer ind.
+**dobbeltklik** sætter et nyt. Ctrl+rullehjul zoomer ind — og jo mere du zoomer,
+jo flere billeder vises der af hver video i storyboardet. Vil du have lydkurven
+større, kan billederne slås fra med **Vis videobilleder**.
 
 ## Godt at vide
 
@@ -99,7 +105,9 @@ I lydkurven kan klippunkter **trækkes** med musen, **højreklik** fjerner et, o
 | `videofitter/audio.py` | Lydkurve, tempo og beat-detektion (spectral flux + autokorrelation) |
 | `videofitter/project.py` | Projektmodellen: klippunkter, videoer og hvor de starter |
 | `videofitter/render.py` | Eksporten — bygger og kører ffmpeg-kommandoerne |
-| `videofitter/waveform.py` | Lydkurven man klipper i |
+| `videofitter/waveform.py` | Lydkurven man klipper i, med storyboardet over musikken |
+| `videofitter/filmstrip.py` | Filmstrimlen hvor man vælger hvilket stykke af videoen der bruges |
+| `videofitter/thumbnails.py` | Henter billeder fra videoerne i baggrunden og gemmer dem |
 | `videofitter/main_window.py` | Hovedvinduet |
 | `videofitter/media.py` | Finder ffmpeg og læser oplysninger om filerne |
 
